@@ -1233,3 +1233,8 @@ And public attribution of xiaomi platforms(like dagu and so and)
         qca,bt-vdd-rfa1-voltage-level = <2000000 2000000>;
 };
 
+&sde_dsi {
+	/delete-property/ vdd-supply;
+	/delete-property/ avdd-supply;
+	qcom,dsi-default-panel = <&dsi_k81_42_02_0a_dual_cphy_video>;
+};
