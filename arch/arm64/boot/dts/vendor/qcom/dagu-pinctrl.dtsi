@@ -540,13 +540,19 @@
 		};
 		xiaomi_keyboard_default:xiaomi_keyboard_default {
 			mux {
-				pins = "gpio46", "gpio141","gpio127";
+				pins = "gpio46", "gpio141","gpio127","gpio110","gpio121";
 				function = "gpio";
 			};
 			config {
 				pins = "gpio46", "gpio141","gpio127";
 				drive-strength = <2>;
 				bias-disable;
+			};
+			config_hall {
+				/* hall_n(110) / hall_s(121) 霍尔传感器：输入 + 上拉 */
+				pins = "gpio110","gpio121";
+				drive-strength = <2>;
+				bias-pull-up;
 			};
 		};
 
