@@ -183,6 +183,9 @@ static int wcd938x_get_clk_rate(int mode)
 	return rate;
 }
 
+static int wcd938x_tx_connect_port(struct snd_soc_component *component,
+					u8 slv_port_type, int clk_rate,
+					u8 enable);
 static int wcd938x_set_swr_clk_rate(struct snd_soc_component *component,
 					int rate, int bank)
 {
@@ -244,7 +247,26 @@ static int wcd938x_init_reg(struct snd_soc_component *component)
 	snd_soc_component_update_bits(component, WCD938X_HPH_REFBUFF_UHQA_CTL,
 				      0xC0, 0x80);
 	snd_soc_component_update_bits(component, WCD938X_DIGITAL_CDC_DMIC_CTL,
-				      0x02, 0x02);
+				      0x06, 0x06);
+	/* Force DMIC clock to DIV_4 (2.4MHz -> 48kHz) */
+	snd_soc_component_update_bits(component,
+				WCD938X_DIGITAL_CDC_DMIC_RATE_1_2, 0x0F, 0x02);
+	snd_soc_component_update_bits(component,
+				WCD938X_DIGITAL_CDC_DMIC_RATE_3_4, 0x0F, 0x02);
+	/* Enable DMIC1/2 clocks */
+	snd_soc_component_update_bits(component,
+				WCD938X_DIGITAL_CDC_DMIC1_CTL, 0x08, 0x08);
+	snd_soc_component_update_bits(component,
+				WCD938X_DIGITAL_CDC_DMIC2_CTL, 0x08, 0x08);
+	/* Open TX SLIMBUS datapath so DMIC data reaches tx-macro */
+	{
+		struct wcd938x_priv *wcd938x =
+			snd_soc_component_get_drvdata(component);
+		if (wcd938x && wcd938x->tx_swr_dev)
+			swr_slvdev_datapath_control(wcd938x->tx_swr_dev,
+						wcd938x->tx_swr_dev->dev_num,
+						true);
+	}
 	snd_soc_component_update_bits(component,
 				WCD938X_TX_COM_NEW_INT_TXFE_ICTRL_STG2CASC_ULP,
 				0xFF, 0x14);
@@ -1380,16 +1402,19 @@ static int wcd938x_codec_enable_dmic(struct snd_soc_dapm_widget *w,
 		if (dmic2_left_en)
 			snd_soc_component_update_bits(component,
 				dmic2_left_en, 0x80, 0x80);
-		/* Setting DMIC clock rate to 2.4MHz */
+		/* Setting DMIC clock rate to 2.4MHz (DIV_4, 48kHz) */
 		snd_soc_component_update_bits(component,
 					      dmic_clk_reg, dmic_clk_mask,
 					      (0x03 << dmic_clk_shift));
 		snd_soc_component_update_bits(component,
 					      dmic_clk_en_reg, 0x08, 0x08);
-		/* enable clock scaling */
+		/* enable clock scaling to keep DMIC at 48kHz */
 		snd_soc_component_update_bits(component,
 				WCD938X_DIGITAL_CDC_DMIC_CTL, 0x06, 0x06);
-		wcd938x_tx_connect_port(component, DMIC0 + (w->shift), 0, true);
+		/* Force SWR TX clock to 9.6MHz (48kHz) for DMIC */
+		wcd938x_set_swr_clk_rate(component, SWR_CLK_RATE_9P6MHZ, 0);
+		wcd938x_tx_connect_port(component, DMIC0 + (w->shift),
+					SWR_CLK_RATE_9P6MHZ, true);
 		break;
 	case SND_SOC_DAPM_POST_PMD:
 		wcd938x_tx_connect_port(component, DMIC0 + (w->shift), 0,
@@ -1523,7 +1548,7 @@ static int wcd938x_tx_swr_ctrl(struct snd_soc_dapm_widget *w,
 
 	switch (event) {
 	case SND_SOC_DAPM_PRE_PMU:
-		if (strnstr(w->name, "ADC", sizeof("ADC"))) {
+		if ((strnstr(w->name, "ADC", sizeof("ADC")) || strnstr(w->name, "DMIC", sizeof("DMIC")))) {
 			if (test_bit(WCD_ADC1, &wcd938x->status_mask) ||
 				test_bit(WCD_ADC1_MODE, &wcd938x->status_mask))
 				mode |= tx_mode_bit[wcd938x->tx_mode[WCD_ADC1]];
@@ -1551,20 +1576,20 @@ static int wcd938x_tx_swr_ctrl(struct snd_soc_dapm_widget *w,
 		ret = swr_slvdev_datapath_control(wcd938x->tx_swr_dev,
 		    wcd938x->tx_swr_dev->dev_num,
 		    true);
-		if (strnstr(w->name, "ADC", sizeof("ADC"))) {
+		if ((strnstr(w->name, "ADC", sizeof("ADC")) || strnstr(w->name, "DMIC", sizeof("DMIC")))) {
 			/* Copy clk settings to active bank */
 			wcd938x_set_swr_clk_rate(component, rate, !bank);
 		}
 		break;
 	case SND_SOC_DAPM_POST_PMD:
-		if (strnstr(w->name, "ADC", sizeof("ADC"))) {
+		if ((strnstr(w->name, "ADC", sizeof("ADC")) || strnstr(w->name, "DMIC", sizeof("DMIC")))) {
 			rate = wcd938x_get_clk_rate(ADC_MODE_INVALID);
 			wcd938x_set_swr_clk_rate(component, rate, !bank);
 		}
 		ret = swr_slvdev_datapath_control(wcd938x->tx_swr_dev,
 		    wcd938x->tx_swr_dev->dev_num,
 		    false);
-		if (strnstr(w->name, "ADC", sizeof("ADC")))
+		if ((strnstr(w->name, "ADC", sizeof("ADC")) || strnstr(w->name, "DMIC", sizeof("DMIC"))))
 			wcd938x_set_swr_clk_rate(component, rate, bank);
 		if (strnstr(w->name, "ADC1", sizeof("ADC1")))
 			clear_bit(WCD_ADC1_MODE, &wcd938x->status_mask);
@@ -1684,6 +1709,11 @@ static int wcd938x_codec_enable_adc(struct snd_soc_dapm_widget *w,
 		}
 		wcd938x_tx_connect_port(component, ADC1 + (w->shift), clk_rate,
 					true);
+		/* Force DMIC clock to DIV_4 (2.4MHz -> 48kHz) for DEC */
+		snd_soc_component_update_bits(component,
+				WCD938X_DIGITAL_CDC_DMIC_RATE_1_2, 0x0F, 0x02);
+		snd_soc_component_update_bits(component,
+				WCD938X_DIGITAL_CDC_DMIC_RATE_3_4, 0x0F, 0x02);
 		ret = wcd938x_tx_channel_config(component, w->shift, 1);
 		mode = wcd938x_get_adc_mode(wcd938x->tx_mode[w->shift]);
 		if (mode < 0) {
@@ -3336,6 +3366,7 @@ static int wcd938x_soc_codec_probe(struct snd_soc_component *component)
 	snd_soc_dapm_ignore_suspend(dapm, "AMIC6");
 	snd_soc_dapm_ignore_suspend(dapm, "AMIC7");
 	snd_soc_dapm_ignore_suspend(dapm, "DMIC1_OUTPUT");
+	snd_soc_dapm_force_enable_pin(dapm, "DMIC1_OUTPUT");
 	snd_soc_dapm_ignore_suspend(dapm, "DMIC2_OUTPUT");
 	snd_soc_dapm_ignore_suspend(dapm, "DMIC3_OUTPUT");
 	snd_soc_dapm_ignore_suspend(dapm, "DMIC4_OUTPUT");

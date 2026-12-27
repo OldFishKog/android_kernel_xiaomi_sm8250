@@ -2684,6 +2684,11 @@ static int cs35l41_component_probe(struct snd_soc_component *component)
 	component->regmap = cs35l41->regmap;
 
 	cs35l41_set_pdata(cs35l41);
+	/* Force PCM Source = DSP so playback goes through the DSP to the amp */
+	regmap_write(cs35l41->regmap, CS35L41_DAC_PCM1_SRC, 0x32);
+	/* Force ASP TX1/TX2 Source = DSPTX1 so the amp gets DSP output */
+	regmap_write(cs35l41->regmap, CS35L41_ASP_TX1_SRC, 0x32);
+	regmap_write(cs35l41->regmap, CS35L41_ASP_TX2_SRC, 0x32);
 	ret = regmap_read(cs35l41->regmap, CS35L41_DEVID_OTP, &devid_otp);
 	if (ret < 0) {
 		dev_err(cs35l41->dev, "Read DEVID OTP failed\n");

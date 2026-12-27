@@ -2665,6 +2665,9 @@ static void dapm_update_widget_flags(struct snd_soc_dapm_widget *w)
 				ep |= SND_SOC_DAPM_DIR_TO_EP(dir);
 		}
 		break;
+	case snd_soc_dapm_mic:
+		ep = SND_SOC_DAPM_EP_SOURCE;
+		break;
 	default:
 		return;
 	}
