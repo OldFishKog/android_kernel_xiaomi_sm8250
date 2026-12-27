@@ -199,25 +199,39 @@ static int Nanosic_input_raw_request(struct hid_device *hdev,
 static int Nanosic_input_set_report(struct hid_device *hid, __u8 *buf,
 				    size_t size)
 {
-	if (IS_ERR(hid)) {
-		dbgprint(ERROR_LEVEL, "Invaild argment\n");
+	struct nano_i2c_client *i2c_client = gI2c_client;
+	char cmd[I2C_DATA_LENGTH_WRITE] = {
+		0x32, 0x00, 0x4E, 0x31, 0x80, 0x38, 0x26, 0x01, 0x00, 0x00
+	};
+	unsigned char led;
+	int i;
+
+	if (IS_ERR_OR_NULL(hid) || !buf || size < 2) {
+		dbgprint(ERROR_LEVEL, "Invalid argument\n");
 		return -EINVAL;
 	}
 
-	if (size <= 0) {
-		dbgprint(ERROR_LEVEL, "Invaild argment\n");
+	/*
+	 * HID keyboard LED output report: report ID 0x05 followed by the LED
+	 * byte (bit0 NumLock, bit1 CapsLock, bit2 ScrollLock, bit3 Compose,
+	 * bit4 Kana). Translate CapsLock into the MCU feature command
+	 *   32 00 4E 31 80 38 26 01 <01=on|00=off> <checksum>
+	 * so the CapsLock LED on the keyboard lights up.
+	 */
+	if (buf[0] != 0x05)
 		return -EINVAL;
-	}
 
-	if (IS_ERR(buf)) {
-		dbgprint(ERROR_LEVEL, "Invaild argment\n");
-		return -EINVAL;
-	}
+	led = (buf[1] & 0x02) ? 0x01 : 0x00;
+	cmd[8] = (char)led;
+	for (i = 2; i < 9; i++)
+		cmd[9] += cmd[i];
 
-	rawdata_show("would not write i2c cmd", buf, size);
-	return -EINVAL;
+	rawdata_show("set keyboard caps LED", cmd, sizeof(cmd));
 
-	/*return Nanosic_i2c_write(gI2c_client,buf , size);*/
+	if (IS_ERR_OR_NULL(i2c_client))
+		return -ENODEV;
+
+	return Nanosic_i2c_write(i2c_client, cmd, sizeof(cmd));
 }
 
 /** ************************************************************************/ /**
