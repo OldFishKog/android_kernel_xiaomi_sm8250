@@ -224,6 +224,18 @@ static uint8_t Last_EN_NoiseFilter;
 
 static int p_point_num = 0xFFFF;
 static uint8_t p_stylus_num = 0xFF;
+
+/* Stylus hover-blip debounce (dagu pen fix, old-ROM firmware):
+ * The stylus IC briefly flags a frame as hover (w=0) every few ms during fast
+ * or light strokes -- the driver then reports TOUCH UP + TOUCH DOWN 4ms later,
+ * which cuts the stroke into fragments/dots in note apps.
+ * Hold the touch across up to STYLUS_HOVER_GRACE_FRAMES hover frames (~16ms)
+ * and keep reporting the last pressure; a longer hover still ends the stroke.
+ */
+#define STYLUS_HOVER_GRACE_FRAMES 4
+static bool stylus_touch_held;
+static int stylus_grace_frames;
+static int stylus_last_pressure;
 static int probe_fail_flag;
 #if defined(HX_USB_DETECT_GLOBAL)
 bool USB_detect_flag;
@@ -2977,16 +2989,39 @@ static void himax_stylus_report(struct himax_ts_data *ts)
 		input_report_key(ts->stylus_dev, BTN_TOOL_PEN, 1);
 
 		if (g_target_report_data->s[0].hover == 0) {
+			stylus_touch_held = true;
+			stylus_grace_frames = 0;
+			stylus_last_pressure = g_target_report_data->s[0].w;
 			input_report_key(ts->stylus_dev, BTN_TOUCH, 1);
 			input_report_abs(ts->stylus_dev, ABS_DISTANCE, 0);
 			input_report_abs(ts->stylus_dev, ABS_PRESSURE,
 					 g_target_report_data->s[0].w);
+		} else if (stylus_touch_held &&
+			   stylus_grace_frames < STYLUS_HOVER_GRACE_FRAMES) {
+			/* short hover blip: keep the touch alive */
+			stylus_grace_frames++;
+			if (stylus_grace_frames <= 2)
+				I("stylus grace hold #%d w=%d->%d\n",
+				  stylus_grace_frames,
+				  g_target_report_data->s[0].w,
+				  stylus_last_pressure);
+			input_report_key(ts->stylus_dev, BTN_TOUCH, 1);
+			input_report_abs(ts->stylus_dev, ABS_DISTANCE, 0);
+			input_report_abs(ts->stylus_dev, ABS_PRESSURE,
+					 stylus_last_pressure);
 		} else {
+			if (stylus_touch_held)
+				I("stylus touch end (hover) w=%d\n",
+				  g_target_report_data->s[0].w);
+			stylus_touch_held = false;
+			stylus_grace_frames = 0;
 			input_report_key(ts->stylus_dev, BTN_TOUCH, 0);
 			input_report_abs(ts->stylus_dev, ABS_DISTANCE, 1);
 			input_report_abs(ts->stylus_dev, ABS_PRESSURE, 0);
 		}
 	} else { /*Pen up*/
+		stylus_touch_held = false;
+		stylus_grace_frames = 0;
 		g_target_report_data->s[0].pre_btn = 0;
 		g_target_report_data->s[0].pre_btn2 = 0;
 		input_report_key(ts->stylus_dev, BTN_STYLUS, 0);
@@ -3010,6 +3045,9 @@ static void himax_stylus_leave(struct himax_ts_data *ts)
 {
 	if (g_ts_dbg != 0)
 		I("%s: start!\n", __func__);
+
+	stylus_touch_held = false;
+	stylus_grace_frames = 0;
 
 	g_target_report_data->s[0].pre_btn = 0;
 	g_target_report_data->s[0].pre_btn2 = 0;
